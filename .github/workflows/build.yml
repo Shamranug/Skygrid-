@@ -29,6 +29,15 @@ jobs:
           test -n "$ZIP_PASSWORD" || { echo "::error::Add the ZIP_PASSWORD secret first"; exit 1; }
           7z l -slt Skygrid.zip | grep -q '^Encrypted = +' || { echo "::error::Skygrid.zip has no password, so anyone can read it"; exit 1; }
           7z x -y -p"$ZIP_PASSWORD" Skygrid.zip > /dev/null || { echo "::error::Wrong ZIP_PASSWORD"; exit 1; }
+      # fonts, map library and route data are saved in this repository's releases after the first build
+      - name: Restore saved build data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-data-$(cat app/build.gradle app/src/main/java/com/skygrid/Airlines.java | sha256sum | cut -c1-12)"
+          echo "DATA_TAG=$tag" >> "$GITHUB_ENV"
+          mkdir -p app/src/main/assets
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -D app/src/main/assets --clobber || echo "No saved data yet, downloading fresh"
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
@@ -44,6 +53,15 @@ jobs:
           KEYSTORE_FILE: ${{ runner.temp }}/skygrid.p12
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_REPO: ${{ vars.RELEASE_REPO }}
+      - name: Save build data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd app/src/main/assets
+          files="h.ttf maplibre-gl.js maplibre-gl.css paper.ttf sign.ttf ports.txt routes.txt runways.txt"
+          for f in $files; do test -s "$f" || { echo "$f is missing, not saving"; exit 0; }; done
+          gh release view "$DATA_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$DATA_TAG" $files --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Build data" --notes "Used by the build. Delete to download fresh data." || echo "Could not save the build data"
       - run: cp app/build/outputs/apk/release/app-release.apk Skygrid.apk
       - uses: actions/upload-artifact@v4
         with: { name: Skygrid-apk, path: Skygrid.apk }
