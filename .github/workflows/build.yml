@@ -1,0 +1,59 @@
+name: Build APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write   # needed to publish the release the app updates from
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Releases are named 7.4, 7.5, ... one above the newest so far
+      - name: Pick the version
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+        run: |
+          # looks in this repository too, so numbering carries on after moving releases
+          names=$(gh release list --repo "$RELEASE_REPO" --limit 500 --json name --jq '.[].name')
+          here=$(GH_TOKEN=${{ github.token }} gh release list --repo "$GITHUB_REPOSITORY" --limit 500 --json name --jq '.[].name')
+          last=$(printf '%s\n%s\n' "$names" "$here" | sed -nE 's/^Skygrid v7\.([0-9]+)$/\1/p' | sort -n | tail -1)
+          echo "APP_VERSION=7.$(( ${last:-3} + 1 ))" >> "$GITHUB_ENV"
+      # the zip is public, so it is locked with AES-256; the password is a GitHub Secret
+      - name: Unlock the source
+        env:
+          ZIP_PASSWORD: ${{ secrets.ZIP_PASSWORD }}
+        run: |
+          test -n "$ZIP_PASSWORD" || { echo "::error::Add the ZIP_PASSWORD secret first"; exit 1; }
+          7z l -slt Skygrid.zip | grep -q '^Encrypted = +' || { echo "::error::Skygrid.zip has no password, so anyone can read it"; exit 1; }
+          7z x -y -p"$ZIP_PASSWORD" Skygrid.zip > /dev/null || { echo "::error::Wrong ZIP_PASSWORD"; exit 1; }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Load the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "::error::Add the KEYSTORE_B64 and KEYSTORE_PASSWORD secrets first"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/skygrid.p12"
+      - run: gradle assembleRelease
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/skygrid.p12
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO }}
+      - run: cp app/build/outputs/apk/release/app-release.apk Skygrid.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: Skygrid-apk, path: Skygrid.apk }
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+        run: |
+          TAG="v$((100 + GITHUB_RUN_NUMBER))"
+          # a commit can only be named when releasing into this same repository
+          target=()
+          if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ]; then target=(--target "$GITHUB_SHA"); fi
+          gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1 || gh release create "$TAG" Skygrid.apk --repo "$RELEASE_REPO" --latest "${target[@]}" --title "Skygrid v$APP_VERSION" --notes-file CHANGELOG.md
