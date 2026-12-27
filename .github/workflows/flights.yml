@@ -1,0 +1,28 @@
+name: Refresh flights
+on:
+  schedule:
+    - cron: '17 3 * * *'   # checks daily, spends quota only once every 31 days
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Fetch now even if fetched this month (uses quota)'
+        type: boolean
+        default: false
+  push:
+    paths: ['.github/workflows/flights.yml']
+concurrency: flights
+jobs:
+  flights:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unlock the source
+        env:
+          ZIP_PASSWORD: ${{ secrets.ZIP_PASSWORD }}
+        run: 7z x -y -p"$ZIP_PASSWORD" Skygrid.zip > /dev/null
+      - run: pip install google-auth requests
+      - run: python tools/flights.py
+        env:
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT || secrets.FIREBASE_SERVICE_ACCOUNT_KEY || secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FORCE: ${{ inputs.force }}
