@@ -5,6 +5,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: write   # needed to publish the release the app updates from
+# one build at a time, so two pushes never take the same version number
+concurrency: build-apk
 jobs:
   apk:
     runs-on: ubuntu-latest
