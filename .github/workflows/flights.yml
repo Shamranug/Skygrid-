@@ -19,7 +19,9 @@ jobs:
       - name: Unlock the source
         env:
           ZIP_PASSWORD: ${{ secrets.ZIP_PASSWORD }}
-        run: 7z x -y -p"$ZIP_PASSWORD" Skygrid.zip > /dev/null
+        run: |
+          test -n "$ZIP_PASSWORD" || { echo "::error::Add the ZIP_PASSWORD secret first"; exit 1; }
+          7z x -y -p"$ZIP_PASSWORD" Skygrid.zip > /dev/null
       - run: pip install google-auth requests
       - run: python tools/flights.py
         env:
