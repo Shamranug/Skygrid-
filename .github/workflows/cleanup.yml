@@ -1,0 +1,45 @@
+name: Clean up old builds
+# After each good run: keeps the latest release and the latest run of each workflow, deletes the rest
+on:
+  workflow_run:
+    workflows: ["Build APK", "Refresh flights"]
+    types: [completed]
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/cleanup.yml']
+permissions:
+  contents: write
+  actions: write
+concurrency: cleanup
+jobs:
+  cleanup:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          REPO: ${{ vars.RELEASE_REPO || github.repository }}
+        run: |
+          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name) || { echo "No latest release, deleting nothing"; exit 0; }
+          tags=$(gh api "repos/$REPO/releases" --paginate --jq '.[].tag_name')
+          # the newest "build-data" entry is what the next build reuses
+          data=$(gh api "repos/$REPO/releases" --paginate --jq '.[] | select(.tag_name | startswith("build-data-")) | .created_at + " " + .tag_name' | sort | tail -1 | cut -d' ' -f2)
+          for tag in $tags; do
+            [ "$tag" = "$latest" ] || [ "$tag" = "$data" ] && continue
+            gh release delete "$tag" --repo "$REPO" --yes --cleanup-tag || echo "Could not delete $tag"
+          done
+      - name: Delete old workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          self=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)
+          # newest first; runs still going are left alone
+          gh api "repos/$REPO/actions/runs?per_page=100" --paginate \
+            --jq '.workflow_runs[] | select(.status == "completed") | "\(.created_at) \(.id) \(.workflow_id)"' |
+          sort -r |
+          awk -v self="$self" '$3 == self || seen[$3]++ { print $2 }' |
+          while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/runs/$id" || echo "Could not delete run $id"
+          done
